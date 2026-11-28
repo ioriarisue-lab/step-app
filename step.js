@@ -270,7 +270,7 @@ const CALIB_LEVELS = [
 // ---------- 全体の計算 ----------
 // p: { fps, W, H, facing, stepDir: "forward"|"backward", refSide, stepSide, legCm, calibManual: {a,b}|null, thr }
 export function computeAll(rawRows, p) {
-  const { fps, H, facing } = p, thr = p.thr ?? VISIBILITY_THRESHOLD;
+  const { fps, H, facing } = p, thr = p.thr ?? VISIBILITY_THRESHOLD, off = p.offset || 0; // off: 解析区間の開始フレーム
   const n = rawRows.length, M = p.stepSide, S = other(M);
   const warnings = [];
   const rows = rawRows.map((r) => ({ ...r, ...anglesOf(r, facing, thr) }));
@@ -317,7 +317,7 @@ export function computeAll(rawRows, p) {
       if (contactBy === "踵の接地") for (let i = Math.max(peak, contact - half); i <= contact; i++) if (Number.isFinite(heelYraw[i]) && heelYraw[i] >= g - tolY) { contact = i; break; }
     }
     if (contact <= lo) contact = hi;
-    if (lo === 0 || hi === n - 1) { warnings.push(`${round(lo / fps, 2)}秒付近の動きは動画の端で途切れているため除外しました。`); continue; }
+    if (lo === 0 || hi === n - 1) { warnings.push(`${round((lo + off) / fps, 2)}秒付近の動きは解析区間の端で途切れているため除外しました。`); continue; }
     moves.push({ lo, contact, peak, end: hi, sign: sg.sign, contactBy });
   }
 
@@ -334,7 +334,7 @@ export function computeAll(rawRows, p) {
     const sc = (px) => (isNum(px) && p.legCm > 0 ? p.legCm / px : null);
     const kn = (s) => round(mean(rows.slice(a, b + 1).map((r) => r[`${s}_knee_flexion_deg`])), 1);
     return {
-      a, b, start_seconds: round(a / fps, 3), end_seconds: round(b / fps, 3), level, method: label,
+      a, b, start_seconds: round((a + off) / fps, 3), end_seconds: round((b + off) / fps, 3), level, method: label,
       leg_px_left: round(lp.left, 2), leg_px_right: round(lp.right, 2), leg_px_mean: round(pxMean, 2),
       scale_mean: sc(pxMean), scale_left: sc(lp.left), scale_right: sc(lp.right),
       knee_left_deg: kn("left"), knee_right_deg: kn("right"),
@@ -388,7 +388,7 @@ export function computeAll(rawRows, p) {
   const mk = (m, idx) => {
     const o = {
       step: idx, direction: m.sign > 0 ? "前方" : "後方", step_side: M, stance_side: S,
-      liftoff_frame: m.lo, liftoff_time_seconds: r3(m.lo / fps), contact_frame: m.contact, contact_time_seconds: r3(m.contact / fps),
+      liftoff_frame: m.lo + off, liftoff_time_seconds: r3((m.lo + off) / fps), contact_frame: m.contact + off, contact_time_seconds: r3((m.contact + off) / fps),
       step_time_seconds: r3((m.contact - m.lo) / fps), contact_detected_by: m.contactBy,
     };
     for (const j of ["heel", "ankle"]) {
@@ -503,7 +503,8 @@ export function notesTable(p, calib) {
     ["角度の定義", "股関節：体幹線（肩→股関節の延長）に対する大腿の角度（屈曲＋・伸展−）。膝：大腿と下腿のなす角から求めた屈曲角（伸展位≈0）。足関節：下腿と足部（踵→つま先）のなす角−90度（背屈＋・底屈−）。体幹の傾き：股関節の中点→肩の中点の鉛直に対する角度（体の向きの側への前傾＋）。"],
     ["左右差", "右−左。各ステップの値の平均の差。"],
     ["欠損値", `ランドマークが見えない、または可視性が${VISIBILITY_THRESHOLD}未満の場合は空欄`],
-    ["座標", "画像左上が(0,0)、右下方向へ値が増加（px）。足の前後位置（*_forward_cm）は換算区間の位置を0とし、体の向きの側を＋とした。"],
+    ["座標", "出力する座標（*_x_px, *_y_px）は画像の右下を原点(0,0)とし、左方向にx、上方向にyが増加（px）。姿勢推定の値（左上が原点）から x＝画像の幅−x、y＝画像の高さ−y で変換。足の前後位置（*_forward_cm）は換算区間の位置を0とし、体の向きの側を＋とした。"],
+    ["解析区間", p.rangeStart != null ? `動画の${p.rangeStart}〜${p.rangeEnd}秒を解析。frame・time_seconds は動画の先頭からの値。` : "動画全体を解析。"],
     ["注意", "カメラが進行方向に対して直角でないと距離・角度に誤差が出ます。股関節の推定点は大転子より下・内側にあり、転子果長とは一致しないため、換算には誤差が含まれます。真横からの単眼動画による2D推定であり、臨床測定・診断には使用できません。"],
   ];
 }

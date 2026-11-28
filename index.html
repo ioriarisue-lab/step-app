@@ -138,6 +138,18 @@
       <ul id="seedList" class="seeds"></ul>
       <p class="hint">介助者と重なる動画は、重なる前の場面で対象者を選んでください。重なったあとで別の人を追っていたら、その場面でもう一度選ぶと、そこから選び直した人を追跡します。</p>
     </div>
+    <div class="rangebox">
+      <b>解析区間</b>
+      <div class="row">
+        <label>開始(秒)<input id="rgA" type="number" step="0.01" min="0" value="0"></label>
+        <button id="rgSetA" class="btn sub small">今の位置を開始に</button>
+        <label>終了(秒)<input id="rgB" type="number" step="0.01" min="0" value="0"></label>
+        <button id="rgSetB" class="btn sub small">今の位置を終了に</button>
+        <button id="rgAll" class="btn sub small">動画全体</button>
+      </div>
+      <p id="rgInfo" class="mono"></p>
+      <p class="hint">動画を再生・コマ送りして、ステップを含む場面の前後で「今の位置を開始に」「今の位置を終了に」を押します。ステップ前の静止立位（膝を伸ばして立つ場面）も区間に入れてください。区間の外は解析しないので、時間も短くなります。</p>
+    </div>
     <div class="row">
       <span>体の向き（画面上）</span>
       <div class="seg" id="faceSeg">

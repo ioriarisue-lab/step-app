@@ -3,7 +3,7 @@ import { Muxer, ArrayBufferTarget } from "./mp4-muxer.mjs";
 import * as G from "./step.js";
 import { RTMPoseEstimator } from "./rtm.js";
 
-const APP_VERSION = "1.0.2";
+const APP_VERSION = "1.1.0";
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -606,6 +606,21 @@ $("#seedList").addEventListener("click", (e) => {
 });
 $("#pickClear").onclick = () => { anaSeeds = []; updSeedInfo(); drawPick(); };
 
+// ---------- 解析区間 ----------
+function rangeVals() { return [Number($("#rgA").value), Number($("#rgB").value)]; }
+function updRangeInfo() {
+  const v = $("#anaPreview"), d = v.duration, [a, b] = rangeVals();
+  const ok = Number.isFinite(d) && a >= 0 && b > a && b <= d + 0.01;
+  $("#rgInfo").textContent = Number.isFinite(d) ? (ok ? `${a.toFixed(2)}〜${b.toFixed(2)}秒（${(b - a).toFixed(2)}秒）を解析／動画全体 ${d.toFixed(2)}秒` : "開始と終了を確認してください（終了は開始より後、動画の長さ以内）") : "";
+  $("#rgInfo").style.color = ok ? "" : "var(--red)";
+}
+function setRangeAll() { const d = $("#anaPreview").duration; $("#rgA").value = 0; $("#rgB").value = Number.isFinite(d) ? d.toFixed(2) : 0; updRangeInfo(); }
+$("#rgSetA").onclick = () => { $("#rgA").value = $("#anaPreview").currentTime.toFixed(2); updRangeInfo(); };
+$("#rgSetB").onclick = () => { $("#rgB").value = $("#anaPreview").currentTime.toFixed(2); updRangeInfo(); };
+$("#rgAll").onclick = setRangeAll;
+["#rgA", "#rgB"].forEach((id) => $(id).addEventListener("input", updRangeInfo));
+$("#anaPreview").addEventListener("loadedmetadata", () => { if (!running) setRangeAll(); });
+
 async function openAnalyze(rec) {
   anaRec = rec;
   $("#anaName").textContent = rec.name;
@@ -649,6 +664,9 @@ $("#anaCancel").onclick = closeAnalyze;
 $("#anaStart").onclick = async () => {
   const fps = Number($("#anaFps").value);
   if (!(fps > 0)) { toast("フレームレートを入力してください"); return; }
+  const [rgA, rgB] = rangeVals(), dur = $("#anaPreview").duration;
+  if (!(rgA >= 0 && rgB > rgA && (!Number.isFinite(dur) || rgB <= dur + 0.01))) { toast("解析区間の開始と終了を確認してください"); return; }
+  if (rgB - rgA < 1) { toast("解析区間は1秒以上にしてください"); return; }
   const subject = $("#subjId").value.trim(), legCm = Number($("#legCm").value);
   if (!(legCm > 0) && !confirm("下肢長が未入力です。cmへの換算なし（px）で解析しますか？（あとから結果画面で入力できます）")) return;
   if (legCm > 0 && (legCm < 40 || legCm > 120) && !confirm(`下肢長 ${legCm} cm で合っていますか？`)) return;
@@ -661,7 +679,7 @@ $("#anaStart").onclick = async () => {
   keepAwake(true);
   try {
     const stepSide = anaMove === "same" ? anaRef : G.other(anaRef);
-    const params = { fps, facing: anaFace, stepDir: anaDir, refSide: anaRef, stepSide, legCm: legCm > 0 ? legCm : null, calibManual: null, engine: anaEngine, subject };
+    const params = { fps, facing: anaFace, stepDir: anaDir, refSide: anaRef, stepSide, legCm: legCm > 0 ? legCm : null, calibManual: null, engine: anaEngine, subject, rangeStart: Math.round(rgA * 100) / 100, rangeEnd: Math.round(rgB * 100) / 100 };
     const result = await analyze(anaRec, params, $("#anaStick").checked, anaSeeds, (i, n, msg) => {
       $("#anaBar").value = n ? i / n : 0;
       $("#anaText").textContent = msg || `${i} / ${n} フレーム`;
@@ -731,7 +749,11 @@ async function analyze(rec, params, makeStick, seeds, progress) {
   const canvas = document.createElement("canvas"); canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext("2d");
   const enc = makeStick ? await setupEncoder(W, H, fps) : null;
-  const total = Math.max(1, Math.floor(duration * fps + 1e-6));
+  const all = Math.max(1, Math.floor(duration * fps + 1e-6));
+  const f0 = Math.min(all - 1, Math.max(0, Math.round((params.rangeStart ?? 0) * fps)));
+  const f1 = Math.min(all - 1, Math.max(f0, Math.floor((params.rangeEnd ?? duration) * fps + 1e-6) - 1));
+  const total = f1 - f0 + 1;
+  params.offset = f0;
   const cands = [];
   const t0 = performance.now();
   const frameTime = (i) => Math.min((i + 0.5) / fps, Math.max(0, duration - 0.001));
@@ -740,9 +762,9 @@ async function analyze(rec, params, makeStick, seeds, progress) {
     try {
       for (let i = 0; i < total; i++) {
         if (cancelFlag) throw new Error("cancel");
-        await seekTo(v, frameTime(i));
+        await seekTo(v, frameTime(i + f0));
         ctx.drawImage(v, 0, 0, W, H);
-        const res = await landmarker.detectForVideo(canvas, Math.round((i * 1000) / fps));
+        const res = await landmarker.detectForVideo(canvas, Math.round(((i + f0) * 1000) / fps));
         cands.push((res.landmarks || []).map((p) => p.map((l) => ({ x: l.x, y: l.y, z: l.z || 0, visibility: l.visibility }))));
         if (i % 3 === 0) {
           const el = (performance.now() - t0) / 1000, rem = (el / (i + 1)) * (total - i - 1) * (enc ? 1.15 : 1);
@@ -750,16 +772,16 @@ async function analyze(rec, params, makeStick, seeds, progress) {
         }
       }
     } finally { landmarker.close(); }
-    const sds = (seeds || []).map((s) => ({ frame: Math.floor(s.t * fps), x: s.x, y: s.y }));
+    const sds = (seeds || []).map((s) => ({ frame: Math.floor(s.t * fps) - f0, x: s.x, y: s.y })).filter((s) => s.frame >= 0 && s.frame < total);
     track = G.trackAll(cands, W, H, fps, params.facing, sds);
-    var raw = track.sel.map((pose, i) => G.buildRow(i, fps, W, H, pose));
+    var raw = track.sel.map((pose, i) => G.buildRow(i + f0, fps, W, H, pose));
     comp = G.computeAll(raw, { ...params, W, H, thr: G.VISIBILITY_THRESHOLD });
     if (enc) {
       for (let i = 0; i < total; i++) {
         if (cancelFlag) throw new Error("cancel");
-        await seekTo(v, frameTime(i));
+        await seekTo(v, frameTime(i + f0));
         ctx.drawImage(v, 0, 0, W, H);
-        drawOverlay(ctx, track.sel[i], W, H, i, fps, phaseLabel(comp.rows[i].phase));
+        drawOverlay(ctx, track.sel[i], W, H, i + f0, fps, phaseLabel(comp.rows[i].phase));
         await enc.add(canvas, i);
         if (i % 5 === 0) progress(i + 1, total, `スティックピクチャー動画を作成中 ${i + 1} / ${total}`);
       }
@@ -789,11 +811,25 @@ function conditionRows(r) {
   return [
     ["動画", r.videoName], ["解析日時", fmtDate(r.created)], ["対象者ID", p.subject || ""],
     ["解析エンジン", (r.engine === "rtmpose" ? "RTMPose（Halpe26）" : "MediaPipe Pose（heavy）") + (r.backendName ? `・${r.backendName}` : "")],
+    ["解析区間", p.rangeStart != null ? `${p.rangeStart}〜${p.rangeEnd}秒` : "動画全体"],
     ["フレーム数 / fps", `${r.frames} / ${p.fps}`], ["体の向き", p.facing > 0 ? "右向き" : "左向き"],
     ["ステップの方向", p.stepDir === "backward" ? "後方" : "前方"], ["基準足（支持側）", sideJ(p.refSide)], ["踏み出す足", sideJ(p.stepSide)],
     ["下肢長（転子果長）", p.legCm ? `${p.legCm} cm` : "未入力"],
     ["対象者の指定", r.trackInfo.seeded ? `タップで${r.trackInfo.seeded}か所指定` : "前側の人（自動）"],
   ];
+}
+// 出力用の座標：画像の右下を原点(0,0)にする（x＝幅−x、y＝高さ−y）
+function exportFrames(r, c) {
+  const W = r.width, H = r.height;
+  return c.rows.map((row) => {
+    const o = { ...row };
+    for (const k of Object.keys(o)) {
+      if (o[k] == null) continue;
+      if (/_x_px$/.test(k)) o[k] = Math.round((W - o[k]) * 100) / 100;
+      else if (/_y_px$/.test(k)) o[k] = Math.round((H - o[k]) * 100) / 100;
+    }
+    return o;
+  });
 }
 function buildXlsx(r, c) {
   const X = window.XLSX, wb = X.utils.book_new();
@@ -804,7 +840,7 @@ function buildXlsx(r, c) {
   add(aoa(["item", "right", "left", "right_minus_left"], G.lrDiff(c.steps)), "左右差");
   add(c.others.length ? aoa(G.STEP_COLUMNS, c.others) : [G.STEP_COLUMNS, ["なし"]], "反対方向の動き");
   add(aoa(G.CALIB_COLUMNS, [calibRow(r, c.calib)]), "換算係数");
-  add(aoa(G.frameColumns(), c.rows), "フレーム別");
+  add(aoa(G.frameColumns(), exportFrames(r, c)), "フレーム別");
   add([["項目", "内容"], ...conditionRows(r), ...G.notesTable(r.params, c.calib), ...c.warnings.map((w) => ["警告", w])], "説明");
   const out = X.write(wb, { type: "array", bookType: "xlsx" });
   return new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
@@ -817,7 +853,8 @@ function drawGraph(r, c) {
   const g = cv.getContext("2d");
   g.fillStyle = "#fff"; g.fillRect(0, 0, Wc, Hc);
   const font = (s, b = "") => `${b} ${s}px "Hiragino Sans", -apple-system, sans-serif`;
-  const rows = c.rows, fps = r.params.fps, xs = rows.map((x) => x.time_seconds), xmax = Math.max(1e-6, xs[xs.length - 1] || 1);
+  const rows = c.rows, fps = r.params.fps, off = r.params.offset || 0, xs = rows.map((x) => x.time_seconds);
+  const xmin = xs[0] || 0, xmax = Math.max(xmin + 1e-6, xs[xs.length - 1] || 1);
   const cm = !!(c.calib && c.calib.scale_mean);
   g.fillStyle = "#000"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = font(34, "bold");
   g.fillText(`ステップ動作（${sideJ(r.params.stepSide)}足を${r.params.stepDir === "backward" ? "後方" : "前方"}へ）2D推定 — 臨床測定ではありません`, Wc / 2, 40);
@@ -839,17 +876,17 @@ function drawGraph(r, c) {
     const padv = Math.max(2, (hi - lo) * 0.08); lo -= padv; hi += padv;
     const step = niceStep((hi - lo) / 6);
     lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
-    const X = (x) => L + ((R - L) * x) / xmax, Y = (y) => B - ((B - T) * (y - lo)) / (hi - lo);
+    const X = (x) => L + ((R - L) * (x - xmin)) / (xmax - xmin), Y = (y) => B - ((B - T) * (y - lo)) / (hi - lo);
     // 区間の色付け
-    const band = (a, b, col) => { g.fillStyle = col; g.fillRect(X(a / fps), T, Math.max(2, X(b / fps) - X(a / fps)), B - T); };
+    const band = (a, b, col) => { g.fillStyle = col; g.fillRect(X((a + off) / fps), T, Math.max(2, X((b + off) / fps) - X((a + off) / fps)), B - T); };
     if (c.calib) band(c.calib.a, c.calib.b, "rgba(120,120,120,0.18)");
     c.stepFrames.forEach((m) => band(m.lo, m.contact, "rgba(43,79,138,0.16)"));
     c.otherFrames.forEach((m) => band(m.lo, m.contact, "rgba(255,160,40,0.14)"));
     g.font = font(28); g.fillStyle = "#000"; g.textAlign = "center"; g.fillText(p.title, (L + R) / 2, T - 26);
     g.strokeStyle = "rgba(0,0,0,0.12)"; g.lineWidth = 1.5; g.font = font(22); g.fillStyle = "#333";
     for (let y = lo; y <= hi + 1e-9; y += step) { g.beginPath(); g.moveTo(L, Y(y)); g.lineTo(R, Y(y)); g.stroke(); g.textAlign = "right"; g.fillText(String(Math.round(y * 100) / 100), L - 12, Y(y)); }
-    const xstep = niceStep(xmax / 10);
-    for (let x = 0; x <= xmax + 1e-9; x += xstep) { g.beginPath(); g.moveTo(X(x), T); g.lineTo(X(x), B); g.stroke(); g.textAlign = "center"; g.fillText(String(Math.round(x * 100) / 100), X(x), B + 24); }
+    const xstep = niceStep((xmax - xmin) / 10);
+    for (let x = Math.ceil(xmin / xstep - 1e-9) * xstep; x <= xmax + 1e-9; x += xstep) { g.beginPath(); g.moveTo(X(x), T); g.lineTo(X(x), B); g.stroke(); g.textAlign = "center"; g.fillText(String(Math.round(x * 100) / 100), X(x), B + 24); }
     g.strokeStyle = "#000"; g.lineWidth = 2; g.strokeRect(L, T, R - L, B - T);
     g.save(); g.translate(48, (T + B) / 2); g.rotate(-Math.PI / 2); g.textAlign = "center"; g.font = font(24); g.fillStyle = "#000"; g.fillText(p.unit, 0, 0); g.restore();
     series.forEach((ys, si) => {
@@ -857,7 +894,7 @@ function drawGraph(r, c) {
       ys.forEach((y, i) => { if (y == null || !Number.isFinite(y)) { pen = false; return; } if (!pen) { g.moveTo(X(xs[i]), Y(y)); pen = true; } else g.lineTo(X(xs[i]), Y(y)); });
       g.stroke();
     });
-    if (k === 0) c.stepFrames.forEach((m, j) => { g.fillStyle = "#2b4f8a"; g.font = font(22, "bold"); g.textAlign = "center"; g.fillText(`S${j + 1}`, X(((m.lo + m.contact) / 2) / fps), T + 18); });
+    if (k === 0) c.stepFrames.forEach((m, j) => { g.fillStyle = "#2b4f8a"; g.font = font(22, "bold"); g.textAlign = "center"; g.fillText(`S${j + 1}`, X(((m.lo + m.contact) / 2 + off) / fps), T + 18); });
     const lw = 250, lh = 16 + p.lines.length * 34, lx = R - lw - 12, ly = T + 12;
     g.fillStyle = "rgba(255,255,255,0.85)"; g.fillRect(lx, ly, lw, lh); g.strokeStyle = "#ccc"; g.lineWidth = 1; g.strokeRect(lx, ly, lw, lh);
     p.lines.forEach(([n, col], si) => {
@@ -920,7 +957,7 @@ async function openResult(id) {
   $("#resultView").innerHTML = `
     <h2 style="margin-top:0">${esc(r.base)}</h2>
     ${warns.length ? `<p class="warn">${warns.map(esc).join("<br>")}</p>` : ""}
-    <table class="sum">${conditionRows(r).slice(0, 10).map(([a, b]) => `<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join("")}
+    <table class="sum">${conditionRows(r).slice(0, 11).map(([a, b]) => `<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join("")}
       <tr><td>追跡</td><td>${r.trackInfo.seeded ? `タップで${r.trackInfo.seeded}か所指定した人` : "体の向きの側（前側）の人"}・複数人が映ったフレーム ${r.trackInfo.multi}・対象者を確認できず空欄にしたフレーム ${r.trackInfo.missing}</td></tr>
     </table>
     <div class="calibbox">
@@ -952,12 +989,12 @@ async function openResult(id) {
       <button class="btn sub small" data-f="png">グラフ</button>
       ${r.stick ? `<button class="btn sub small" data-f="stick">スティック動画</button>` : ""}
     </div>
-    <p class="hint">「ファイルに保存」でファイルAppへ、動画は「ビデオを保存」で写真Appへ保存できます。ステップ一覧CSVとExcelには換算係数とその区間も記録されます。</p>`;
+    <p class="hint">「ファイルに保存」でファイルAppへ、動画は「ビデオを保存」で写真Appへ保存できます。ステップ一覧CSVとExcelには換算係数とその区間も記録されます。フレーム別の座標（*_x_px, *_y_px）は画像の右下を原点(0,0)とし、左方向・上方向に値が増えます。</p>`;
   $("#resultView").classList.remove("hidden");
   const files = () => {
     return {
       steps: new File([csvBlob(G.STEP_COLUMNS, c.steps)], `${r.base}_steps.csv`, { type: "text/csv" }),
-      frames: new File([csvBlob(G.frameColumns(), c.rows)], `${r.base}_frames.csv`, { type: "text/csv" }),
+      frames: new File([csvBlob(G.frameColumns(), exportFrames(r, c))], `${r.base}_frames.csv`, { type: "text/csv" }),
       xlsx: new File([buildXlsx(r, c)], `${r.base}.xlsx`, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
       png: new File([png], `${r.base}_graph.png`, { type: "image/png" }),
       ...(r.stick ? { stick: new File([r.stick], `${r.base}_stick_figure.mp4`, { type: "video/mp4" }) } : {}),
@@ -972,7 +1009,7 @@ async function openResult(id) {
     const changedRange = !cb || Math.abs(a - cb.start_seconds) > 1e-3 || Math.abs(bb - cb.end_seconds) > 1e-3;
     if (changedRange) {
       if (!(bb > a) || a < 0) { toast("区間の開始と終了を確認してください"); return; }
-      r.params.calibManual = { a: Math.round(a * r.params.fps), b: Math.round(bb * r.params.fps) };
+      r.params.calibManual = { a: Math.round(a * r.params.fps) - (r.params.offset || 0), b: Math.round(bb * r.params.fps) - (r.params.offset || 0) };
     }
     r.params.legCm = leg > 0 ? leg : null;
     if (r.params.subject && leg > 0) await saveSubject(r.params.subject, leg);
