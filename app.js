@@ -3,7 +3,7 @@ import { Muxer, ArrayBufferTarget } from "./mp4-muxer.mjs";
 import * as G from "./step.js";
 import { RTMPoseEstimator } from "./rtm.js";
 
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -410,7 +410,7 @@ async function renderSettings() {
   }
   $("#rtmPref").value = lsGet("rtm_pref", "auto");
   const subs = await getSubjects(), ids = Object.keys(subs).sort();
-  $("#subjectList").innerHTML = ids.length ? ids.map((id) => `<li data-id="${esc(id)}"><div class="meta"><b>${esc(id)}</b><span>転子果長 ${subs[id].legCm} cm ・ ${fmtDate(subs[id].updated)}</span></div><div class="acts"><button class="btn small sub" data-act="delsub">削除</button></div></li>`).join("") : `<li class="empty">まだありません（解析設定で入力すると保存されます）</li>`;
+  $("#subjectList").innerHTML = ids.length ? ids.map((id) => `<li data-id="${esc(id)}"><div class="meta"><b>${esc(id)}</b><span>転子果長 ${subs[id].legCm} cm ・ 趾長比 ${subs[id].toeRatio ?? 0.27} ・ ${fmtDate(subs[id].updated)}</span></div><div class="acts"><button class="btn small sub" data-act="delsub">削除</button></div></li>`).join("") : `<li class="empty">まだありません（解析設定で入力すると保存されます）</li>`;
 }
 $("#subjectList").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act=delsub]"); if (!b) return;
@@ -480,9 +480,10 @@ async function createLandmarker(engine = "mediapipe") {
 
 // ---------- 対象者（下肢長） ----------
 async function getSubjects() { return (await dbGet("kv", "subjects")) || {}; }
-async function saveSubject(id, legCm) {
+async function saveSubject(id, legCm, toeRatio) {
   if (!id || !(legCm > 0)) return;
-  const subs = await getSubjects(); subs[id] = { legCm, updated: Date.now() }; await dbPut("kv", subs, "subjects");
+  const subs = await getSubjects(), old = subs[id] || {};
+  subs[id] = { legCm, toeRatio: toeRatio > 0 ? toeRatio : old.toeRatio ?? 0.27, updated: Date.now() }; await dbPut("kv", subs, "subjects");
 }
 async function fillSubjects() {
   const subs = await getSubjects();
@@ -491,7 +492,7 @@ async function fillSubjects() {
 }
 $("#subjId").addEventListener("input", async () => {
   const subs = await getSubjects(), s = subs[$("#subjId").value.trim()];
-  if (s) $("#legCm").value = s.legCm;
+  if (s) { $("#legCm").value = s.legCm; $("#toeR").value = s.toeRatio ?? 0.27; }
 });
 
 // ---------- 解析ダイアログ ----------
@@ -632,7 +633,7 @@ async function openAnalyze(rec) {
   anaSeeds = []; setPick(false); updSeedInfo();
   if (rec.face) { anaFace = rec.face; $$("#faceSeg button").forEach((b) => b.classList.toggle("active", Number(b.dataset.face) === anaFace)); }
   const subs = await fillSubjects(), last = lsGet("subject", "");
-  $("#subjId").value = last; $("#legCm").value = subs[last] ? subs[last].legCm : "";
+  $("#subjId").value = last; $("#legCm").value = subs[last] ? subs[last].legCm : ""; $("#toeR").value = subs[last]?.toeRatio ?? 0.27;
   $("#analyzeDlg").classList.remove("hidden");
   if (!rec.fps) estimateFps(rec.blob).then((f) => { if (f && !running) $("#anaFps").value = f; });
 }
@@ -670,7 +671,9 @@ $("#anaStart").onclick = async () => {
   const subject = $("#subjId").value.trim(), legCm = Number($("#legCm").value);
   if (!(legCm > 0) && !confirm("下肢長が未入力です。cmへの換算なし（px）で解析しますか？（あとから結果画面で入力できます）")) return;
   if (legCm > 0 && (legCm < 40 || legCm > 120) && !confirm(`下肢長 ${legCm} cm で合っていますか？`)) return;
-  if (subject) { lsSet("subject", subject); await saveSubject(subject, legCm); }
+  const toeRatio = Number($("#toeR").value);
+  if (!(toeRatio > 0.05 && toeRatio < 0.6)) { toast("趾長比 r を確認してください（例: 0.27）"); return; }
+  if (subject) { lsSet("subject", subject); await saveSubject(subject, legCm, toeRatio); }
   setPick(false); await closePickLm();
   $("#anaPreview").pause();
   running = true; cancelFlag = false;
@@ -679,7 +682,7 @@ $("#anaStart").onclick = async () => {
   keepAwake(true);
   try {
     const stepSide = anaMove === "same" ? anaRef : G.other(anaRef);
-    const params = { fps, facing: anaFace, stepDir: anaDir, refSide: anaRef, stepSide, legCm: legCm > 0 ? legCm : null, calibManual: null, engine: anaEngine, subject, rangeStart: Math.round(rgA * 100) / 100, rangeEnd: Math.round(rgB * 100) / 100 };
+    const params = { fps, facing: anaFace, stepDir: anaDir, refSide: anaRef, stepSide, legCm: legCm > 0 ? legCm : null, calibManual: null, engine: anaEngine, subject, toeRatio, rangeStart: Math.round(rgA * 100) / 100, rangeEnd: Math.round(rgB * 100) / 100 };
     const result = await analyze(anaRec, params, $("#anaStick").checked, anaSeeds, (i, n, msg) => {
       $("#anaBar").value = n ? i / n : 0;
       $("#anaText").textContent = msg || `${i} / ${n} フレーム`;
@@ -805,7 +808,11 @@ const cell = (v) => (v == null || (typeof v === "number" && !Number.isFinite(v))
 function toCSV(cols, rows) { return [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\r\n") + "\r\n"; }
 const csvBlob = (cols, rows) => new Blob(["﻿" + toCSV(cols, rows)], { type: "text/csv" });
 function aoa(cols, objs) { return [cols, ...objs.map((o) => cols.map((c) => (o[c] == null || Number.isNaN(o[c]) ? null : o[c])))]; }
-function calibRow(r, c) { return c ? { ...c, leg_length_cm: r.params.legCm } : { method: "なし", leg_length_cm: r.params.legCm }; }
+function calibRow(r, c) {
+  const m = c.mtp || {}, x = { toe_ratio_r: r.params.toeRatio ?? 0.27 };
+  for (const s of ["left", "right"]) { x[`${s}_foot_length_px`] = m[s]?.F; x[`${s}_theta0_deg`] = m[s]?.theta0; x[`${s}_rearfoot_offset_deg`] = m[s]?.offset; }
+  return c.calib ? { ...c.calib, leg_length_cm: r.params.legCm, ...x } : { method: "なし", leg_length_cm: r.params.legCm, ...x };
+}
 function conditionRows(r) {
   const p = r.params;
   return [
@@ -815,6 +822,7 @@ function conditionRows(r) {
     ["フレーム数 / fps", `${r.frames} / ${p.fps}`], ["体の向き", p.facing > 0 ? "右向き" : "左向き"],
     ["ステップの方向", p.stepDir === "backward" ? "後方" : "前方"], ["基準足（支持側）", sideJ(p.refSide)], ["踏み出す足", sideJ(p.stepSide)],
     ["下肢長（転子果長）", p.legCm ? `${p.legCm} cm` : "未入力"],
+    ["趾長比 r", String(p.toeRatio ?? 0.27)],
     ["対象者の指定", r.trackInfo.seeded ? `タップで${r.trackInfo.seeded}か所指定` : "前側の人（自動）"],
   ];
 }
@@ -839,7 +847,7 @@ function buildXlsx(r, c) {
   add(c.summary ? aoa(scols, c.summary) : [scols], "平均");
   add(aoa(["item", "right", "left", "right_minus_left"], G.lrDiff(c.steps)), "左右差");
   add(c.others.length ? aoa(G.STEP_COLUMNS, c.others) : [G.STEP_COLUMNS, ["なし"]], "反対方向の動き");
-  add(aoa(G.CALIB_COLUMNS, [calibRow(r, c.calib)]), "換算係数");
+  add(aoa(G.CALIB_COLUMNS, [calibRow(r, c)]), "換算係数");
   add(aoa(G.frameColumns(), exportFrames(r, c)), "フレーム別");
   add([["項目", "内容"], ...conditionRows(r), ...G.notesTable(r.params, c.calib), ...c.warnings.map((w) => ["警告", w])], "説明");
   const out = X.write(wb, { type: "array", bookType: "xlsx" });
@@ -849,7 +857,7 @@ const canvasBlob = (cv) => new Promise((res) => cv.toBlob(res, "image/png"));
 
 // グラフ：上=足の前後位置、中=股・膝、下=足関節・体幹。換算区間とステップを色付け
 function drawGraph(r, c) {
-  const Wc = 1920, Hc = 1600, cv = document.createElement("canvas"); cv.width = Wc; cv.height = Hc;
+  const Wc = 1920, Hc = 2090, cv = document.createElement("canvas"); cv.width = Wc; cv.height = Hc;
   const g = cv.getContext("2d");
   g.fillStyle = "#fff"; g.fillRect(0, 0, Wc, Hc);
   const font = (s, b = "") => `${b} ${s}px "Hiragino Sans", -apple-system, sans-serif`;
@@ -864,8 +872,11 @@ function drawGraph(r, c) {
       lines: [["左踵", "#1f77b4", (i) => (cm ? rows[i].left_heel_forward_cm : footPx("left", i))], ["右踵", "#ff7f0e", (i) => (cm ? rows[i].right_heel_forward_cm : footPx("right", i))]] },
     { title: "股関節・膝の角度（屈曲＋）", unit: "度",
       lines: [["左股", "#1f77b4", (i) => rows[i].left_hip_flexion_deg], ["右股", "#ff7f0e", (i) => rows[i].right_hip_flexion_deg], ["左膝", "#2ca02c", (i) => rows[i].left_knee_flexion_deg], ["右膝", "#d62728", (i) => rows[i].right_knee_flexion_deg]] },
-    { title: "足関節（背屈＋）・体幹の傾き（前傾＋）", unit: "度",
-      lines: [["左足関節", "#1f77b4", (i) => rows[i].left_ankle_dorsiflexion_deg], ["右足関節", "#ff7f0e", (i) => rows[i].right_ankle_dorsiflexion_deg], ["体幹", "#7f3fbf", (i) => rows[i].trunk_tilt_deg]] },
+    { title: "足関節（背屈＋）：実線＝今の角度、点線＝後足部（踵→推定MTP）", unit: "度",
+      lines: [["左足関節", "#1f77b4", (i) => rows[i].left_ankle_dorsiflexion_deg], ["右足関節", "#ff7f0e", (i) => rows[i].right_ankle_dorsiflexion_deg],
+        ["左 後足部", "#1f77b4", (i) => rows[i].left_rearfoot_ankle_deg, [10, 8]], ["右 後足部", "#ff7f0e", (i) => rows[i].right_rearfoot_ankle_deg, [10, 8]]] },
+    { title: "MTP伸展角（推定・有効区間のみ）・体幹の傾き（前傾＋）", unit: "度",
+      lines: [["左MTP", "#1f77b4", (i) => rows[i].left_mtp_extension_deg], ["右MTP", "#ff7f0e", (i) => rows[i].right_mtp_extension_deg], ["体幹", "#7f3fbf", (i) => rows[i].trunk_tilt_deg]] },
   ];
   const L = 150, R = Wc - 60, top0 = 130, ph = 380, gap = 110;
   panels.forEach((p, k) => {
@@ -890,20 +901,20 @@ function drawGraph(r, c) {
     g.strokeStyle = "#000"; g.lineWidth = 2; g.strokeRect(L, T, R - L, B - T);
     g.save(); g.translate(48, (T + B) / 2); g.rotate(-Math.PI / 2); g.textAlign = "center"; g.font = font(24); g.fillStyle = "#000"; g.fillText(p.unit, 0, 0); g.restore();
     series.forEach((ys, si) => {
-      g.strokeStyle = p.lines[si][1]; g.lineWidth = 3; g.beginPath(); let pen = false;
+      g.strokeStyle = p.lines[si][1]; g.lineWidth = 3; g.setLineDash(p.lines[si][3] || []); g.beginPath(); let pen = false;
       ys.forEach((y, i) => { if (y == null || !Number.isFinite(y)) { pen = false; return; } if (!pen) { g.moveTo(X(xs[i]), Y(y)); pen = true; } else g.lineTo(X(xs[i]), Y(y)); });
-      g.stroke();
+      g.stroke(); g.setLineDash([]);
     });
     if (k === 0) c.stepFrames.forEach((m, j) => { g.fillStyle = "#2b4f8a"; g.font = font(22, "bold"); g.textAlign = "center"; g.fillText(`S${j + 1}`, X(((m.lo + m.contact) / 2 + off) / fps), T + 18); });
     const lw = 250, lh = 16 + p.lines.length * 34, lx = R - lw - 12, ly = T + 12;
     g.fillStyle = "rgba(255,255,255,0.85)"; g.fillRect(lx, ly, lw, lh); g.strokeStyle = "#ccc"; g.lineWidth = 1; g.strokeRect(lx, ly, lw, lh);
-    p.lines.forEach(([n, col], si) => {
-      g.strokeStyle = col; g.lineWidth = 3; g.beginPath(); g.moveTo(lx + 14, ly + 24 + si * 34); g.lineTo(lx + 60, ly + 24 + si * 34); g.stroke();
+    p.lines.forEach(([n, col, , dash], si) => {
+      g.strokeStyle = col; g.lineWidth = 3; g.setLineDash(dash || []); g.beginPath(); g.moveTo(lx + 14, ly + 24 + si * 34); g.lineTo(lx + 60, ly + 24 + si * 34); g.stroke(); g.setLineDash([]);
       g.fillStyle = "#000"; g.textAlign = "left"; g.font = font(22); g.fillText(n, lx + 72, ly + 24 + si * 34);
     });
   });
   g.textAlign = "center"; g.font = font(24); g.fillStyle = "#000";
-  const yb = top0 + 3 * ph + 2 * gap + 70;
+  const yb = top0 + 4 * ph + 3 * gap + 70;
   g.fillText("時間（秒）　灰色＝換算区間　青＝ステップ（離地〜接地）　橙＝反対方向の動き", (L + R) / 2, yb);
   return cv;
 }
@@ -940,8 +951,8 @@ function stepTable(list, title) {
   if (!list.length) return "";
   const M = list[0].step_side;
   return `<div class="tblwrap"><table class="cyc">
-    <tr><th>${title}</th><th>離地(秒)</th><th>接地(秒)</th><th>時間(秒)</th><th>距離 踵(cm)</th><th>距離 足関節(cm)</th><th>踵/下肢長(%)</th><th>足関節/下肢長(%)</th><th>${sideJ(M)}股 最大</th><th>${sideJ(M)}膝 最大</th><th>${sideJ(M)}足関節 接地時</th><th>体幹 接地時</th></tr>
-    ${list.map((s) => `<tr><td>${s.step}</td><td>${f2(s.liftoff_time_seconds)}</td><td>${f2(s.contact_time_seconds)}</td><td>${f2(s.step_time_seconds)}</td><td>${f1(s.heel_distance_cm)}</td><td>${f1(s.ankle_distance_cm)}</td><td>${f1(s.heel_distance_percent_leg)}</td><td>${f1(s.ankle_distance_percent_leg)}</td><td>${f1(s[`${M}_hip_flexion_max_deg`])}</td><td>${f1(s[`${M}_knee_flexion_max_deg`])}</td><td>${f1(s[`${M}_ankle_dorsiflexion_at_contact_deg`])}</td><td>${f1(s.trunk_tilt_at_contact_deg)}</td></tr>`).join("")}
+    <tr><th>${title}</th><th>離地(秒)</th><th>接地(秒)</th><th>時間(秒)</th><th>距離 踵(cm)</th><th>距離 足関節(cm)</th><th>踵/下肢長(%)</th><th>足関節/下肢長(%)</th><th>${sideJ(M)}股 最大</th><th>${sideJ(M)}膝 最大</th><th>${sideJ(M)}足関節 接地時</th><th>体幹 接地時</th><th>左MTP 最大(推定)</th><th>右MTP 最大(推定)</th><th>${sideJ(M)}足関節 最大底屈</th><th>${sideJ(M)}後足部 最大底屈</th></tr>
+    ${list.map((s) => `<tr><td>${s.step}</td><td>${f2(s.liftoff_time_seconds)}</td><td>${f2(s.contact_time_seconds)}</td><td>${f2(s.step_time_seconds)}</td><td>${f1(s.heel_distance_cm)}</td><td>${f1(s.ankle_distance_cm)}</td><td>${f1(s.heel_distance_percent_leg)}</td><td>${f1(s.ankle_distance_percent_leg)}</td><td>${f1(s[`${M}_hip_flexion_max_deg`])}</td><td>${f1(s[`${M}_knee_flexion_max_deg`])}</td><td>${f1(s[`${M}_ankle_dorsiflexion_at_contact_deg`])}</td><td>${f1(s.trunk_tilt_at_contact_deg)}</td><td>${f1(s.left_mtp_max_extension_deg)}${s.left_mtp_max_time_seconds != null ? `<br><small>${f2(s.left_mtp_max_time_seconds)}秒</small>` : ""}</td><td>${f1(s.right_mtp_max_extension_deg)}${s.right_mtp_max_time_seconds != null ? `<br><small>${f2(s.right_mtp_max_time_seconds)}秒</small>` : ""}</td><td>${f1(s.step_foot_ankle_max_plantarflexion_deg)}</td><td>${f1(s.step_foot_rearfoot_ankle_max_plantarflexion_deg)}</td></tr>`).join("")}
   </table></div>`;
 }
 async function openResult(id) {
@@ -953,11 +964,11 @@ async function openResult(id) {
   const png = await canvasBlob(drawGraph(r, c));
   const cb = c.calib, d = r.params.stepDir === "backward" ? "後方" : "前方";
   const warns = [...c.warnings, ...(r.noStickWarn ? ["この端末ではスティックピクチャー動画を作成できませんでした（iOS / iPadOS 16.4以降が必要）。"] : [])];
-  const sumKeys = ["heel_distance_cm", "ankle_distance_cm", "heel_distance_percent_leg", "ankle_distance_percent_leg", "step_time_seconds"];
+  const sumKeys = ["heel_distance_cm", "ankle_distance_cm", "heel_distance_percent_leg", "ankle_distance_percent_leg", "step_time_seconds", "left_mtp_max_extension_deg", "right_mtp_max_extension_deg", "step_foot_ankle_max_plantarflexion_deg", "step_foot_rearfoot_ankle_max_plantarflexion_deg"];
   $("#resultView").innerHTML = `
     <h2 style="margin-top:0">${esc(r.base)}</h2>
     ${warns.length ? `<p class="warn">${warns.map(esc).join("<br>")}</p>` : ""}
-    <table class="sum">${conditionRows(r).slice(0, 11).map(([a, b]) => `<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join("")}
+    <table class="sum">${conditionRows(r).slice(0, 12).map(([a, b]) => `<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join("")}
       <tr><td>追跡</td><td>${r.trackInfo.seeded ? `タップで${r.trackInfo.seeded}か所指定した人` : "体の向きの側（前側）の人"}・複数人が映ったフレーム ${r.trackInfo.multi}・対象者を確認できず空欄にしたフレーム ${r.trackInfo.missing}</td></tr>
     </table>
     <div class="calibbox">
@@ -967,6 +978,7 @@ async function openResult(id) {
         <label>区間の開始(秒)<input id="cbA" type="number" step="0.01" min="0" value="${cb ? cb.start_seconds : ""}"></label>
         <label>終了(秒)<input id="cbB" type="number" step="0.01" min="0" value="${cb ? cb.end_seconds : ""}"></label>
         <label>下肢長(cm)<input id="cbLeg" type="number" step="0.1" min="30" max="130" value="${r.params.legCm ?? ""}"></label>
+        <label>趾長比 r<input id="cbToe" type="number" step="0.01" min="0.1" max="0.5" value="${r.params.toeRatio ?? 0.27}"></label>
         <button id="cbApply" class="btn small">この条件で再計算</button>
         ${r.params.calibManual ? `<button id="cbAuto" class="btn small sub">区間を自動に戻す</button>` : ""}
       </div>
@@ -974,6 +986,7 @@ async function openResult(id) {
     </div>
     <h2>ステップ1回ごとの結果（${sideJ(r.params.stepSide)}足を${d}へ・${c.steps.length}回）</h2>
     ${stepTable(c.steps, "回") || `<p class="hint">検出できませんでした。</p>`}
+    <p class="hint">MTP伸展角は、趾が床に着いたまま踵が上がっている区間だけで求めた推定値です（離地0.5秒前〜接地の最大値）。趾が浮いたり曲がったりすると成り立たず、靴を履いていると捉えにくくなります。60fps以上（できれば120/240fpsのスロー撮影）を推奨します。最大底屈は離地0.5秒前〜接地の最小値（底屈は−）で、後足部は踵→推定MTPの線を足部とした角度（静止立位で今の角度に合わせて補正）です。</p>
     ${c.summary ? `<h2>平均（${c.steps.length}回）</h2><div class="tblwrap"><table class="cyc"><tr><th>項目</th><th>平均</th><th>SD</th><th>最小</th><th>最大</th></tr>
       ${c.summary.filter((s) => sumKeys.includes(s.key)).map((s) => `<tr><td style="text-align:left">${s.item}（${s.unit}）</td><td>${f2(s.mean)}</td><td>${f2(s.sd)}</td><td>${f2(s.min)}</td><td>${f2(s.max)}</td></tr>`).join("")}</table></div>
       <h2>左右差（ステップ中の角度、平均）</h2><div class="tblwrap"><table class="cyc"><tr><th>項目</th><th>右</th><th>左</th><th>右−左</th></tr>
@@ -1012,7 +1025,9 @@ async function openResult(id) {
       r.params.calibManual = { a: Math.round(a * r.params.fps) - (r.params.offset || 0), b: Math.round(bb * r.params.fps) - (r.params.offset || 0) };
     }
     r.params.legCm = leg > 0 ? leg : null;
-    if (r.params.subject && leg > 0) await saveSubject(r.params.subject, leg);
+    const tr = Number($("#cbToe").value);
+    if (tr > 0.05 && tr < 0.6) r.params.toeRatio = tr;
+    if (r.params.subject && leg > 0) await saveSubject(r.params.subject, leg, r.params.toeRatio);
     await saveRecomputed(r);
   };
   if ($("#cbAuto")) $("#cbAuto").onclick = async () => { r.params.calibManual = null; await saveRecomputed(r); };
