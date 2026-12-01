@@ -3,7 +3,7 @@ import { Muxer, ArrayBufferTarget } from "./mp4-muxer.mjs";
 import * as G from "./step.js";
 import { RTMPoseEstimator } from "./rtm.js";
 
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -1081,7 +1081,17 @@ bindSel("subject", "#subjectList", async (ids) => { const subs = await getSubjec
 // ---------- 起動 ----------
 function updBadge() { $("#netBadge").textContent = !modelBytes ? "モデル未設定" : navigator.onLine ? "オフライン対応" : "オフラインで動作中"; }
 (async () => {
-  if ("serviceWorker" in navigator) { try { await navigator.serviceWorker.register("sw.js"); } catch {} }
+  if ("serviceWorker" in navigator) {
+    // 新しい版が入ったら自動で読み込み直す（開き直し1回で更新される）
+    const hadCtrl = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadCtrl && !reloaded && !running && !recorder) { reloaded = true; location.reload(); } });
+    try {
+      const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+      reg.update();
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update(); });
+    } catch {}
+  }
   try { await navigator.storage?.persist?.(); } catch {}
   const m = await getModel();
   window.addEventListener("online", updBadge); window.addEventListener("offline", updBadge); updBadge();

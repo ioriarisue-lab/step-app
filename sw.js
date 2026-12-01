@@ -1,5 +1,5 @@
 // オフライン用キャッシュ（ファイルを更新したら VERSION を変える）
-const VERSION = "step-v1.3.0";
+const VERSION = "step-v1.3.1";
 const ASSETS = [
   "./", "index.html", "style.css", "app.js", "step.js", "vision_bundle.mjs", "mp4-muxer.mjs",
   "xlsx.mini.min.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png",
@@ -7,7 +7,8 @@ const ASSETS = [
   "rtm.js", "ort.webgpu.min.mjs", "ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm",
 ];
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // ブラウザのキャッシュを通さずに最新のファイルを取り込む
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 // 同じ github.io 上のほかのアプリ（gait-appなど）のキャッシュは消さない
 self.addEventListener("activate", (e) => {
