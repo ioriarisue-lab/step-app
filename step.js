@@ -414,18 +414,27 @@ export function computeAll(rawRows, p) {
     mtp[s] = info;
     rows.forEach((q) => { q[`${s}_mtp_extension_deg`] = null; q[`${s}_mtp_valid`] = 0; q[`${s}_rearfoot_ankle_deg`] = null; });
     if (!calib) continue;
-    const cal = [];
-    for (let i = calib.a; i <= calib.b; i++) if (ok(i)) cal.push(i);
-    if (cal.length < 3) { warnings.push(`${sideJ(s)}足の踵・つま先を換算区間で検出できず、MTP伸展角は求めていません。`); continue; }
-    const F = median(cal.map((i) => Math.hypot(tx[i] - hx[i], ty[i] - hy[i])));
+    // 基準（足長F・θ₀・床の高さ）：その足が止まっていて、いちばん平らな場面から取る
+    // （換算区間の構えで踵が浮いていても、蹴り出しの角度が小さく出ないようにする）
+    const spd = (a) => a.map((_, i) => Math.abs(((a[Math.min(n - 1, i + 1)] ?? a[i]) - (a[Math.max(0, i - 1)] ?? a[i])) * fps / 2));
+    const sH = spd(hx), sT = spd(tx);
+    const stillIdx = [];
+    for (let i = 0; i < n; i++) if (ok(i) && sH[i] < CALIB.stillRatio * legMed && sT[i] < CALIB.stillRatio * legMed) stillIdx.push(i);
+    const calIdx = [];
+    for (let i = calib.a; i <= calib.b; i++) if (ok(i)) calIdx.push(i);
+    const pool = stillIdx.length >= Math.max(3, Math.round(fps * 0.2)) ? stillIdx : calIdx;
+    if (pool.length < 3) { warnings.push(`${sideJ(s)}足の踵・つま先が止まっている場面を検出できず、MTP伸展角は求めていません。`); continue; }
+    const F = median(pool.map((i) => Math.hypot(tx[i] - hx[i], ty[i] - hy[i])));
     if (!(F > 5)) continue;
     // M：つま先から床（画面の水平）に沿って踵の方向へ r×F 戻った点。M→踵の線が床から起き上がった角度
     const ang = (i) => { const mx = tx[i] - facing * r * F, my = ty[i]; return Math.atan2(my - hy[i], (mx - hx[i]) * facing) * DEG; };
+    const angs = pool.map(ang).sort((a, b) => a - b);
+    const lim = angs[Math.floor(angs.length * 0.2)] + 2; // 角度の小さいほう2割＋2度以内＝平らな場面
+    const cal = pool.filter((i) => ang(i) <= lim);
     const theta0 = median(cal.map(ang));
     info.F = round(F, 2); info.theta0 = round(theta0, 2);
+    info.ref = pool === stillIdx ? "止まっていて最も平らな場面" : "換算区間";
     // 床の高さ：直前にその足が平らに止まっていた場面の踵・つま先の高さ（最初は換算区間の値）
-    const spd = (a) => a.map((_, i) => Math.abs(((a[Math.min(n - 1, i + 1)] ?? a[i]) - (a[Math.max(0, i - 1)] ?? a[i])) * fps / 2));
-    const sH = spd(hx), sT = spd(tx);
     let bh = median(cal.map((i) => hy[i])), bt = median(cal.map((i) => ty[i]));
     const histH = [], histT = [];
     for (let i = 0; i < n; i++) {
@@ -598,7 +607,7 @@ export function notesTable(p, calib) {
     ["換算係数", `換算係数(cm/px)＝下肢長（転子果長, ${p.legCm || "未入力"} cm）÷動画内の下肢長（股関節の点〜足関節の点の距離, px）。換算区間の左右の下肢の平均から求めた値を使用（左右それぞれの値も出力）。換算区間: ${calib ? `${calib.start_seconds}〜${calib.end_seconds}秒（${calib.method}）` : "なし"}。`],
     ["換算区間の自動検出", `両足首と骨盤が静止（下肢長の${CALIB.stillRatio * 100}%/秒未満）、左右の膝の屈曲が${CALIB.kneeMaxDeg}度未満、前方ステップでは基準足が前・後方ステップでは踏み出す足が前（膝も同じ前後関係）の状態が${CALIB.minSec}秒以上続く区間。最初のステップより前の区間を優先。見つからない場合は条件をゆるめて検出。`],
     ["角度の定義", "股関節：体幹線（肩→股関節の延長）に対する大腿の角度（屈曲＋・伸展−）。膝：大腿と下腿のなす角から求めた屈曲角（伸展位≈0）。足関節：下腿と足部（踵→つま先）のなす角−90度（背屈＋・底屈−）。体幹の傾き：股関節の中点→肩の中点の鉛直に対する角度（体の向きの側への前傾＋）。"],
-    ["MTP伸展角（推定）", "姿勢推定にMTP関節の点がないため、趾が床に着いたまま踵が上がっている区間に限って幾何学的に推定。踵・つま先（MediaPipeはfoot_index、RTMPoseは母趾）の座標をButterworth 6Hz（前後両方向）で平滑化。換算区間で足長F（踵〜つま先, px）とM→踵の線の床に対する角度θ₀を記録。MTPの推定位置Mは、つま先から床（画面の水平）に沿って踵の方向へ r×F（r：趾長比）戻った点。θ＝（M→踵の線と床のなす角）−θ₀。踵が床の高さから足長の2.5%以上上がり、つま先が床から足長の2%以内にあるフレームだけ有効（それ以外は空欄）。床の高さは、直前にその足が平らに止まっていた場面の踵・つま先の高さ（最初は換算区間）。各ステップの最大値は離地0.5秒前〜接地の範囲で求めた。"],
+    ["MTP伸展角（推定）", "姿勢推定にMTP関節の点がないため、趾が床に着いたまま踵が上がっている区間に限って幾何学的に推定。踵・つま先（MediaPipeはfoot_index、RTMPoseは母趾）の座標をButterworth 6Hz（前後両方向）で平滑化。左右それぞれ、踵・つま先が止まっていて最も平らな場面（止まっている場面のうち、M→踵の線の角度が小さいほう2割＋2度以内）で、足長F（踵〜つま先, px）とM→踵の線の床に対する角度θ₀、床の高さを記録（止まっている場面が少ないときは換算区間）。MTPの推定位置Mは、つま先から床（画面の水平）に沿って踵の方向へ r×F（r：趾長比）戻った点。θ＝（M→踵の線と床のなす角）−θ₀。踵が床の高さから足長の2.5%以上上がり、つま先が床から足長の2%以内にあるフレームだけ有効（それ以外は空欄）。床の高さは、直前にその足が平らに止まっていた場面の踵・つま先の高さ。各ステップの最大値は離地0.5秒前〜接地の範囲で求めた。"],
     ["足関節角度（後足部）", "下腿（足関節→膝）と、踵→推定MTP（M）の線のなす角−90度（背屈＋・底屈−）。つま先が床にある区間だけ計算。換算区間（静止立位）で今の足関節角度と値がそろうよう、差の中央値で補正。各ステップの最大底屈は離地0.5秒前〜接地の範囲の最小値（踏み出す足）。"],
     ["MTPの注意", "推定値です。趾が浮いたり曲がったりすると成り立ちません。靴を履いていると趾の動きは捉えにくくなります。60fps以上（できれば120/240fpsのスロー撮影）を推奨します。"],
     ["左右差", "右−左。各ステップの値の平均の差。"],
