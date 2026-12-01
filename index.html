@@ -68,12 +68,14 @@
     <div class="row">
       <label class="btn sub">写真・ファイルから読み込む<input id="importVideo" type="file" accept="video/*" hidden></label>
     </div>
+<div class="selbar hidden" id="videoBar"><label class="chk"><input type="checkbox" class="selall"> すべて選択</label><button class="btn sub small seldel" disabled>選んだものを削除</button></div>
     <ul id="videoList" class="list"></ul>
   </section>
 
   <!-- 結果 -->
   <section id="tab-results" class="panel">
     <div id="resultView" class="hidden"></div>
+<div class="selbar hidden" id="resultBar"><label class="chk"><input type="checkbox" class="selall"> すべて選択</label><button class="btn sub small seldel" disabled>選んだものを削除</button></div>
     <ul id="resultList" class="list"></ul>
   </section>
 
@@ -109,6 +111,7 @@
     </div>
     <p class="hint">GitHubには rtm_det.onnx・rtm_pose.onnx の名前で置くか、「分割して書き出す」で作った .part1, .part2 … を置くと自動で読み込まれます。</p>
     <h2>対象者と下肢長</h2>
+<div class="selbar hidden" id="subjectBar"><label class="chk"><input type="checkbox" class="selall"> すべて選択</label><button class="btn sub small seldel" disabled>選んだものを削除</button></div>
     <ul id="subjectList" class="list"></ul>
     <h2>保存容量</h2>
     <p id="storageInfo">-</p>

@@ -3,7 +3,7 @@ import { Muxer, ArrayBufferTarget } from "./mp4-muxer.mjs";
 import * as G from "./step.js";
 import { RTMPoseEstimator } from "./rtm.js";
 
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.3.0";
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -316,12 +316,37 @@ $("#importVideo").onchange = async (e) => {
   await addVideo(f, f.name, null);
   toast("端末内に保存しました");
 };
+// ---------- まとめて選んで削除 ----------
+const selUpd = {};
+function bindSel(key, listSel, onDelete) {
+  const bar = $(`#${key}Bar`), ul = $(listSel), del = bar.querySelector(".seldel"), all = bar.querySelector(".selall");
+  const upd = () => {
+    const boxes = ul.querySelectorAll("input.pick"), n = ul.querySelectorAll("input.pick:checked").length;
+    bar.classList.toggle("hidden", !boxes.length);
+    del.disabled = !n; del.textContent = n ? `選んだ${n}件を削除` : "選んだものを削除";
+    all.checked = boxes.length > 0 && n === boxes.length;
+  };
+  ul.addEventListener("change", (e) => { if (e.target.matches("input.pick")) upd(); });
+  all.addEventListener("change", () => { ul.querySelectorAll("input.pick").forEach((c) => (c.checked = all.checked)); upd(); });
+  del.addEventListener("click", async () => {
+    const ids = [...ul.querySelectorAll("input.pick:checked")].map((c) => c.dataset.id);
+    if (!ids.length || !confirm(`${ids.length}件を削除しますか？元に戻せません。`)) return;
+    del.disabled = true;
+    try { await onDelete(ids); toast(`${ids.length}件を削除しました`); }
+    catch (e) { toast("削除できませんでした: " + e.message, 5000); }
+    if ($("#tab-settings").classList.contains("active")) renderSettings();
+  });
+  selUpd[key] = upd;
+}
+const pickBox = (id) => `<input type="checkbox" class="pick" data-id="${esc(id)}" aria-label="選択">`;
+
 async function renderVideos() {
   const list = (await dbAll("videos")).sort((a, b) => b.created - a.created);
   const ul = $("#videoList");
-  if (!list.length) { ul.innerHTML = `<li class="empty">動画がありません。「撮影」タブで録画するか、読み込んでください。</li>`; return; }
+  if (!list.length) { ul.innerHTML = `<li class="empty">動画がありません。「撮影」タブで録画するか、読み込んでください。</li>`; selUpd.video?.(); return; }
   ul.innerHTML = list.map((v) => `
     <li data-id="${v.id}">
+      ${pickBox(v.id)}
       ${v.thumb ? `<img class="thumb" src="${v.thumb}">` : `<div class="thumb"></div>`}
       <div class="meta"><b>${esc(v.name)}${v.skeleton ? ' <span class="tag">骨格入り</span>' : ""}</b>
         <span>${fmtDate(v.created)} ・ ${v.duration ? v.duration.toFixed(1) + " 秒" : ""} ・ ${v.width ? v.width + "×" + v.height : ""} ・ ${fmtSize(v.size)}${v.fps ? " ・ " + v.fps + " fps" : ""}</span></div>
@@ -331,6 +356,7 @@ async function renderVideos() {
         <button class="btn small sub" data-act="delete">削除</button>
       </div>
     </li>`).join("");
+  selUpd.video?.();
 }
 $("#videoList").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act]"); if (!b) return;
@@ -410,7 +436,8 @@ async function renderSettings() {
   }
   $("#rtmPref").value = lsGet("rtm_pref", "auto");
   const subs = await getSubjects(), ids = Object.keys(subs).sort();
-  $("#subjectList").innerHTML = ids.length ? ids.map((id) => `<li data-id="${esc(id)}"><div class="meta"><b>${esc(id)}</b><span>転子果長 ${subs[id].legCm} cm ・ 趾長比 ${subs[id].toeRatio ?? 0.27} ・ ${fmtDate(subs[id].updated)}</span></div><div class="acts"><button class="btn small sub" data-act="delsub">削除</button></div></li>`).join("") : `<li class="empty">まだありません（解析設定で入力すると保存されます）</li>`;
+  $("#subjectList").innerHTML = ids.length ? ids.map((id) => `<li data-id="${esc(id)}">${pickBox(id)}<div class="meta"><b>${esc(id)}</b><span>転子果長 ${subs[id].legCm} cm ・ 趾長比 ${subs[id].toeRatio ?? 0.27} ・ ${fmtDate(subs[id].updated)}</span></div><div class="acts"><button class="btn small sub" data-act="delsub">削除</button></div></li>`).join("") : `<li class="empty">まだありません（解析設定で入力すると保存されます）</li>`;
+  selUpd.subject?.();
 }
 $("#subjectList").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act=delsub]"); if (!b) return;
@@ -927,16 +954,18 @@ function niceStep(raw) {
 async function renderResults() {
   const list = (await dbAll("results")).sort((a, b) => b.created - a.created);
   const ul = $("#resultList");
-  if (!list.length) { ul.innerHTML = `<li class="empty">解析結果はまだありません。</li>`; return; }
+  if (!list.length) { ul.innerHTML = `<li class="empty">解析結果はまだありません。</li>`; selUpd.result?.(); return; }
   ul.innerHTML = list.map((r) => `
     <li data-id="${r.id}">
+      ${pickBox(r.id)}
       <div class="meta"><b>${esc(r.base)}</b>
-        <span>${r.params.subject ? esc(r.params.subject) + " ・ " : ""}${r.params.stepDir === "backward" ? "後方" : "前方"} ・ ${fmtDate(r.created)} ・ ${r.nSteps}回${r.warnFlag ? " ・ ⚠" : ""}</span></div>
+        <span>${r.params.subject ? esc(r.params.subject) + " ・ " : ""}${r.params.stepDir === "backward" ? "後方" : "前方"} ・ ${fmtDate(r.created)} ・ ${r.nSteps}回${r.warnFlag ? " ・ ⚠" : ""}${r.stick ? " ・ " + fmtSize(r.stick.size) : ""}</span></div>
       <div class="acts">
         <button class="btn small" data-act="open">表示</button>
         <button class="btn small sub" data-act="delete">削除</button>
       </div>
     </li>`).join("");
+  selUpd.result?.();
 }
 $("#resultList").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act]"); if (!b) return;
@@ -1040,6 +1069,14 @@ async function saveRecomputed(r) {
   await openResult(r.id); renderResults();
   toast("再計算しました");
 }
+
+bindSel("video", "#videoList", async (ids) => { for (const id of ids) await dbDel("videos", id); renderVideos(); });
+bindSel("result", "#resultList", async (ids) => {
+  for (const id of ids) await dbDel("results", id);
+  if (ids.length) $("#resultView").classList.add("hidden");
+  renderResults();
+});
+bindSel("subject", "#subjectList", async (ids) => { const subs = await getSubjects(); ids.forEach((id) => delete subs[id]); await dbPut("kv", subs, "subjects"); renderSettings(); });
 
 // ---------- 起動 ----------
 function updBadge() { $("#netBadge").textContent = !modelBytes ? "モデル未設定" : navigator.onLine ? "オフライン対応" : "オフラインで動作中"; }
