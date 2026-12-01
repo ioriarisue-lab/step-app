@@ -410,9 +410,9 @@ export function computeAll(rawRows, p) {
     const tx = butterFiltfilt(rows.map((q) => (P(q, s, "foot_index", thr) || [null])[0]), fps);
     const ty = butterFiltfilt(rows.map((q) => (P(q, s, "foot_index", thr) || [null, null])[1]), fps);
     const ok = (i) => [hx[i], hy[i], tx[i], ty[i]].every(isNum);
-    const info = { F: null, theta0: null, r, offset: null };
+    const info = { F: null, theta0: null, d: null, r, offset: null };
     mtp[s] = info;
-    rows.forEach((q) => { q[`${s}_mtp_extension_deg`] = null; q[`${s}_mtp_valid`] = 0; q[`${s}_rearfoot_ankle_deg`] = null; });
+    rows.forEach((q) => { q[`${s}_mtp_extension_deg`] = null; q[`${s}_mtp_valid`] = 0; q[`${s}_rearfoot_ankle_deg`] = null; q[`${s}_heel_rise_cm`] = null; q[`${s}_toe_rise_percent_foot`] = null; });
     if (!calib) continue;
     // 基準（足長F・θ₀・床の高さ）：その足が止まっていて、いちばん平らな場面から取る
     // （換算区間の構えで踵が浮いていても、蹴り出しの角度が小さく出ないようにする）
@@ -432,6 +432,10 @@ export function computeAll(rawRows, p) {
     const lim = angs[Math.floor(angs.length * 0.2)] + 2; // 角度の小さいほう2割＋2度以内＝平らな場面
     const cal = pool.filter((i) => ang(i) <= lim);
     const theta0 = median(cal.map(ang));
+    // 平らな状態での推定MTP〜踵の長さ d
+    const d = median(cal.map((i) => Math.hypot(tx[i] - facing * r * F - hx[i], ty[i] - hy[i])));
+    info.d = round(d, 2);
+    const s0 = Math.sin(theta0 / DEG);
     info.F = round(F, 2); info.theta0 = round(theta0, 2);
     info.ref = pool === stillIdx ? "止まっていて最も平らな場面" : "換算区間";
     // 床の高さ：直前にその足が平らに止まっていた場面の踵・つま先の高さ（最初は換算区間の値）
@@ -445,9 +449,19 @@ export function computeAll(rawRows, p) {
         histH.push(hy[i]); histT.push(ty[i]);
         if (histH.length >= Math.max(3, Math.round(fps * 0.2))) { bh = median(histH.slice(-Math.round(fps))); bt = median(histT.slice(-Math.round(fps))); }
       } else { histH.length = 0; histT.length = 0; }
-      const toeDown = bt - ty[i] <= 0.02 * F; // つま先が床から上がっていない
-      const heelUp = bh - hy[i] >= 0.025 * F; // 踵が足長の2.5%以上上がっている
-      if (toeDown && heelUp) { rows[i][`${s}_mtp_extension_deg`] = round(ang(i) - theta0, 2); rows[i][`${s}_mtp_valid`] = 1; }
+      const toeRise = bt - ty[i], heelRise = bh - hy[i];
+      rows[i][`${s}_toe_rise_percent_foot`] = round((100 * toeRise) / F, 1);
+      const toeDown = toeRise <= 0.06 * F; // つま先がほぼ床にある（推定点のずれを見込んで足長の6%まで）
+      const heelUp = heelRise >= 0.025 * F; // 踵が足長の2.5%以上上がっている
+      // MTP伸展角：踵とつま先が床に着いた状態から踵が上がった高さΔhを、推定MTPを支点に回った角度に換算
+      // θ＝asin(Δh/d＋sinθ₀)−θ₀（つま先の点の上下のずれに左右されにくい）。つま先が動き出すか足長の10%を超えて浮いたら無効
+      // 遊脚に入った（つま先が動き出した、または足長の10%を超えて浮いた）フレームは除く
+      const toeStill = sT[i] < 0.25 * legMed;
+      if (heelUp && toeRise <= 0.1 * F && toeStill && d > 1) {
+        rows[i][`${s}_mtp_extension_deg`] = round(Math.asin(clamp(heelRise / d + s0, -1, 1)) * DEG - theta0, 2);
+        rows[i][`${s}_mtp_valid`] = 1;
+        rows[i][`${s}_heel_rise_cm`] = scale ? round(heelRise * scale, 2) : null;
+      }
       // 後足部の足関節角度：下腿（足関節→膝）と、踵→M のなす角−90（つま先が床にある区間だけ）
       const kn = P(rows[i], s, "knee", thr), an = P(rows[i], s, "ankle", thr);
       if (toeDown && kn && an) {
@@ -462,7 +476,7 @@ export function computeAll(rawRows, p) {
     info.offset = round(offs, 2);
     rows.forEach((q) => { if (isNum(q[`${s}_rearfoot_ankle_deg`])) q[`${s}_rearfoot_ankle_deg`] = round(q[`${s}_rearfoot_ankle_deg`] + offs, 2); });
   }
-  rows.forEach((q) => { q.toe_ratio_r = r; for (const s of SIDES) { q[`${s}_foot_length_px`] = mtp[s].F; q[`${s}_theta0_deg`] = mtp[s].theta0; } });
+  rows.forEach((q) => { q.toe_ratio_r = r; for (const s of SIDES) { q[`${s}_foot_length_px`] = mtp[s].F; q[`${s}_theta0_deg`] = mtp[s].theta0; q[`${s}_mtp_heel_distance_px`] = mtp[s].d; } });
 
   // ---- 各ステップの集計 ----
   const at = (s, j, f) => { const q = P(rows[f], s, j, thr); return q ? q[0] : NaN; };
@@ -493,6 +507,7 @@ export function computeAll(rawRows, p) {
       for (let i = w0; i <= w1; i++) { const v = rows[i][`${s}_mtp_extension_deg`]; if (isNum(v) && (best == null || v > best)) { best = v; bi = i; } }
       o[`${s}_mtp_max_extension_deg`] = best == null ? null : r1(best);
       o[`${s}_mtp_max_time_seconds`] = bi < 0 ? null : r3((bi + off) / fps);
+      o[`${s}_heel_rise_at_mtp_max_cm`] = bi < 0 ? null : r1(rows[bi][`${s}_heel_rise_cm`]);
     }
     const mn = (key) => { const v = rows.slice(w0, w1 + 1).map((q) => q[key]).filter(isNum); return v.length ? r1(Math.min(...v)) : null; };
     o.step_foot_ankle_max_plantarflexion_deg = mn(`${M}_ankle_dorsiflexion_deg`);
@@ -555,6 +570,8 @@ export function summarize(list) {
   add("体幹の傾き 最大", "trunk_tilt_max_deg", "度");
   add("体幹の傾き 最小", "trunk_tilt_min_deg", "度");
   add("体幹の傾き 接地時", "trunk_tilt_at_contact_deg", "度");
+  add("左 踵の高さ（MTP最大時）", "left_heel_rise_at_mtp_max_cm", "cm");
+  add("右 踵の高さ（MTP最大時）", "right_heel_rise_at_mtp_max_cm", "cm");
   add("左MTP伸展角 最大（推定）", "left_mtp_max_extension_deg", "度");
   add("右MTP伸展角 最大（推定）", "right_mtp_max_extension_deg", "度");
   add("踏み出す足 足関節 最大底屈（今の角度）", "step_foot_ankle_max_plantarflexion_deg", "度");
@@ -578,14 +595,14 @@ export function frameColumns() {
   for (const s of SIDES) c.push(`${s}_hip_flexion_deg`, `${s}_knee_flexion_deg`, `${s}_ankle_dorsiflexion_deg`);
   c.push("trunk_tilt_deg");
   for (const s of SIDES) c.push(`${s}_leg_px`, `${s}_heel_forward_cm`, `${s}_ankle_forward_cm`);
-  for (const s of SIDES) c.push(`${s}_rearfoot_ankle_deg`, `${s}_mtp_extension_deg`, `${s}_mtp_valid`, `${s}_foot_length_px`, `${s}_theta0_deg`);
+  for (const s of SIDES) c.push(`${s}_mtp_extension_deg`, `${s}_mtp_valid`, `${s}_heel_rise_cm`, `${s}_toe_rise_percent_foot`, `${s}_rearfoot_ankle_deg`, `${s}_foot_length_px`, `${s}_mtp_heel_distance_px`, `${s}_theta0_deg`);
   c.push("toe_ratio_r");
   return c;
 }
 export const STEP_COLUMNS = (() => {
   const c = ["step", "direction", "step_side", "stance_side", "liftoff_frame", "liftoff_time_seconds", "contact_frame", "contact_time_seconds", "step_time_seconds", "contact_detected_by"];
   for (const j of ["heel", "ankle"]) c.push(`${j}_displacement_px`, `${j}_distance_cm`, `${j}_distance_percent_leg`, `${j}_distance_cm_by_left_leg`, `${j}_distance_cm_by_right_leg`);
-  for (const sd of SIDES) c.push(`${sd}_mtp_max_extension_deg`, `${sd}_mtp_max_time_seconds`);
+  for (const sd of SIDES) c.push(`${sd}_mtp_max_extension_deg`, `${sd}_mtp_max_time_seconds`, `${sd}_heel_rise_at_mtp_max_cm`);
   c.push("step_foot_ankle_max_plantarflexion_deg", "step_foot_rearfoot_ankle_max_plantarflexion_deg", "toe_ratio_r");
   c.push("leg_length_cm", "calib_start_seconds", "calib_end_seconds", "calib_method", "leg_px_mean", "scale_cm_per_px", "detected_frames_percent");
   const keys = [];
@@ -594,7 +611,7 @@ export const STEP_COLUMNS = (() => {
   for (const k of keys) for (const a of ["at_liftoff", "at_contact", "max", "min", "range"]) c.push(`${k}_${a}_deg`);
   return c;
 })();
-export const CALIB_COLUMNS = ["method", "start_seconds", "end_seconds", "leg_length_cm", "leg_px_left", "leg_px_right", "leg_px_mean", "scale_mean", "scale_left", "scale_right", "knee_left_deg", "knee_right_deg", "toe_ratio_r", "left_foot_length_px", "right_foot_length_px", "left_theta0_deg", "right_theta0_deg", "left_rearfoot_offset_deg", "right_rearfoot_offset_deg"];
+export const CALIB_COLUMNS = ["method", "start_seconds", "end_seconds", "leg_length_cm", "leg_px_left", "leg_px_right", "leg_px_mean", "scale_mean", "scale_left", "scale_right", "knee_left_deg", "knee_right_deg", "toe_ratio_r", "left_foot_length_px", "right_foot_length_px", "left_theta0_deg", "right_theta0_deg", "left_mtp_heel_distance_px", "right_mtp_heel_distance_px", "left_rearfoot_offset_deg", "right_rearfoot_offset_deg"];
 
 export function notesTable(p, calib) {
   const d = p.stepDir === "backward" ? "後方" : "前方";
@@ -607,7 +624,7 @@ export function notesTable(p, calib) {
     ["換算係数", `換算係数(cm/px)＝下肢長（転子果長, ${p.legCm || "未入力"} cm）÷動画内の下肢長（股関節の点〜足関節の点の距離, px）。換算区間の左右の下肢の平均から求めた値を使用（左右それぞれの値も出力）。換算区間: ${calib ? `${calib.start_seconds}〜${calib.end_seconds}秒（${calib.method}）` : "なし"}。`],
     ["換算区間の自動検出", `両足首と骨盤が静止（下肢長の${CALIB.stillRatio * 100}%/秒未満）、左右の膝の屈曲が${CALIB.kneeMaxDeg}度未満、前方ステップでは基準足が前・後方ステップでは踏み出す足が前（膝も同じ前後関係）の状態が${CALIB.minSec}秒以上続く区間。最初のステップより前の区間を優先。見つからない場合は条件をゆるめて検出。`],
     ["角度の定義", "股関節：体幹線（肩→股関節の延長）に対する大腿の角度（屈曲＋・伸展−）。膝：大腿と下腿のなす角から求めた屈曲角（伸展位≈0）。足関節：下腿と足部（踵→つま先）のなす角−90度（背屈＋・底屈−）。体幹の傾き：股関節の中点→肩の中点の鉛直に対する角度（体の向きの側への前傾＋）。"],
-    ["MTP伸展角（推定）", "姿勢推定にMTP関節の点がないため、趾が床に着いたまま踵が上がっている区間に限って幾何学的に推定。踵・つま先（MediaPipeはfoot_index、RTMPoseは母趾）の座標をButterworth 6Hz（前後両方向）で平滑化。左右それぞれ、踵・つま先が止まっていて最も平らな場面（止まっている場面のうち、M→踵の線の角度が小さいほう2割＋2度以内）で、足長F（踵〜つま先, px）とM→踵の線の床に対する角度θ₀、床の高さを記録（止まっている場面が少ないときは換算区間）。MTPの推定位置Mは、つま先から床（画面の水平）に沿って踵の方向へ r×F（r：趾長比）戻った点。θ＝（M→踵の線と床のなす角）−θ₀。踵が床の高さから足長の2.5%以上上がり、つま先が床から足長の2%以内にあるフレームだけ有効（それ以外は空欄）。床の高さは、直前にその足が平らに止まっていた場面の踵・つま先の高さ。各ステップの最大値は離地0.5秒前〜接地の範囲で求めた。"],
+    ["MTP伸展角（推定）", "姿勢推定にMTP関節の点がないため、踵とつま先が床に着いた状態から踵が上がった高さをもとに推定。踵・つま先（MediaPipeはfoot_index、RTMPoseは母趾）の座標をButterworth 6Hz（前後両方向）で平滑化。左右それぞれ、踵・つま先が止まっていて最も平らな場面（止まっている場面のうち、M→踵の線の角度が小さいほう2割＋2度以内）で、足長F（踵〜つま先, px）、推定MTP（M：つま先から床に沿って踵の方向へ r×F 戻った点）〜踵の長さd、M→踵の線の床に対する角度θ₀、床の高さを記録。踵が上がった高さΔhから、θ＝asin(Δh/d＋sinθ₀)−θ₀（MTPを支点に回った角度）。踵が床の高さから足長の2.5%以上上がり、つま先が床から足長の10%以内で、水平方向にほぼ止まっている（下肢長の25%/秒未満）フレームだけ有効（それ以外は空欄）。床の高さは、直前にその足が平らに止まっていた場面の踵・つま先の高さ。各ステップの最大値は離地0.5秒前〜接地の範囲で求め、そのときの踵の高さ（cm）も出力。"],
     ["足関節角度（後足部）", "下腿（足関節→膝）と、踵→推定MTP（M）の線のなす角−90度（背屈＋・底屈−）。つま先が床にある区間だけ計算。換算区間（静止立位）で今の足関節角度と値がそろうよう、差の中央値で補正。各ステップの最大底屈は離地0.5秒前〜接地の範囲の最小値（踏み出す足）。"],
     ["MTPの注意", "推定値です。趾が浮いたり曲がったりすると成り立ちません。靴を履いていると趾の動きは捉えにくくなります。60fps以上（できれば120/240fpsのスロー撮影）を推奨します。"],
     ["左右差", "右−左。各ステップの値の平均の差。"],

@@ -3,7 +3,7 @@ import { Muxer, ArrayBufferTarget } from "./mp4-muxer.mjs";
 import * as G from "./step.js";
 import { RTMPoseEstimator } from "./rtm.js";
 
-const APP_VERSION = "1.3.1";
+const APP_VERSION = "1.4.0";
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -981,7 +981,7 @@ function stepTable(list, title) {
   const M = list[0].step_side;
   return `<div class="tblwrap"><table class="cyc">
     <tr><th>${title}</th><th>離地(秒)</th><th>接地(秒)</th><th>時間(秒)</th><th>距離 踵(cm)</th><th>距離 足関節(cm)</th><th>踵/下肢長(%)</th><th>足関節/下肢長(%)</th><th>${sideJ(M)}股 最大</th><th>${sideJ(M)}膝 最大</th><th>${sideJ(M)}足関節 接地時</th><th>体幹 接地時</th><th>左MTP 最大(推定)</th><th>右MTP 最大(推定)</th><th>${sideJ(M)}足関節 最大底屈</th><th>${sideJ(M)}後足部 最大底屈</th></tr>
-    ${list.map((s) => `<tr><td>${s.step}</td><td>${f2(s.liftoff_time_seconds)}</td><td>${f2(s.contact_time_seconds)}</td><td>${f2(s.step_time_seconds)}</td><td>${f1(s.heel_distance_cm)}</td><td>${f1(s.ankle_distance_cm)}</td><td>${f1(s.heel_distance_percent_leg)}</td><td>${f1(s.ankle_distance_percent_leg)}</td><td>${f1(s[`${M}_hip_flexion_max_deg`])}</td><td>${f1(s[`${M}_knee_flexion_max_deg`])}</td><td>${f1(s[`${M}_ankle_dorsiflexion_at_contact_deg`])}</td><td>${f1(s.trunk_tilt_at_contact_deg)}</td><td>${f1(s.left_mtp_max_extension_deg)}${s.left_mtp_max_time_seconds != null ? `<br><small>${f2(s.left_mtp_max_time_seconds)}秒</small>` : ""}</td><td>${f1(s.right_mtp_max_extension_deg)}${s.right_mtp_max_time_seconds != null ? `<br><small>${f2(s.right_mtp_max_time_seconds)}秒</small>` : ""}</td><td>${f1(s.step_foot_ankle_max_plantarflexion_deg)}</td><td>${f1(s.step_foot_rearfoot_ankle_max_plantarflexion_deg)}</td></tr>`).join("")}
+    ${list.map((s) => `<tr><td>${s.step}</td><td>${f2(s.liftoff_time_seconds)}</td><td>${f2(s.contact_time_seconds)}</td><td>${f2(s.step_time_seconds)}</td><td>${f1(s.heel_distance_cm)}</td><td>${f1(s.ankle_distance_cm)}</td><td>${f1(s.heel_distance_percent_leg)}</td><td>${f1(s.ankle_distance_percent_leg)}</td><td>${f1(s[`${M}_hip_flexion_max_deg`])}</td><td>${f1(s[`${M}_knee_flexion_max_deg`])}</td><td>${f1(s[`${M}_ankle_dorsiflexion_at_contact_deg`])}</td><td>${f1(s.trunk_tilt_at_contact_deg)}</td><td>${f1(s.left_mtp_max_extension_deg)}${s.left_mtp_max_time_seconds != null ? `<br><small>${f2(s.left_mtp_max_time_seconds)}秒・踵${f1(s.left_heel_rise_at_mtp_max_cm)}cm</small>` : ""}</td><td>${f1(s.right_mtp_max_extension_deg)}${s.right_mtp_max_time_seconds != null ? `<br><small>${f2(s.right_mtp_max_time_seconds)}秒・踵${f1(s.right_heel_rise_at_mtp_max_cm)}cm</small>` : ""}</td><td>${f1(s.step_foot_ankle_max_plantarflexion_deg)}</td><td>${f1(s.step_foot_rearfoot_ankle_max_plantarflexion_deg)}</td></tr>`).join("")}
   </table></div>`;
 }
 async function openResult(id) {
@@ -993,7 +993,7 @@ async function openResult(id) {
   const png = await canvasBlob(drawGraph(r, c));
   const cb = c.calib, d = r.params.stepDir === "backward" ? "後方" : "前方";
   const warns = [...c.warnings, ...(r.noStickWarn ? ["この端末ではスティックピクチャー動画を作成できませんでした（iOS / iPadOS 16.4以降が必要）。"] : [])];
-  const sumKeys = ["heel_distance_cm", "ankle_distance_cm", "heel_distance_percent_leg", "ankle_distance_percent_leg", "step_time_seconds", "left_mtp_max_extension_deg", "right_mtp_max_extension_deg", "step_foot_ankle_max_plantarflexion_deg", "step_foot_rearfoot_ankle_max_plantarflexion_deg"];
+  const sumKeys = ["heel_distance_cm", "ankle_distance_cm", "heel_distance_percent_leg", "ankle_distance_percent_leg", "step_time_seconds", "left_heel_rise_at_mtp_max_cm", "right_heel_rise_at_mtp_max_cm", "left_mtp_max_extension_deg", "right_mtp_max_extension_deg", "step_foot_ankle_max_plantarflexion_deg", "step_foot_rearfoot_ankle_max_plantarflexion_deg"];
   $("#resultView").innerHTML = `
     <h2 style="margin-top:0">${esc(r.base)}</h2>
     ${warns.length ? `<p class="warn">${warns.map(esc).join("<br>")}</p>` : ""}
@@ -1015,7 +1015,7 @@ async function openResult(id) {
     </div>
     <h2>ステップ1回ごとの結果（${sideJ(r.params.stepSide)}足を${d}へ・${c.steps.length}回）</h2>
     ${stepTable(c.steps, "回") || `<p class="hint">検出できませんでした。</p>`}
-    <p class="hint">MTP伸展角は、趾が床に着いたまま踵が上がっている区間だけで求めた推定値です（離地0.5秒前〜接地の最大値）。趾が浮いたり曲がったりすると成り立たず、靴を履いていると捉えにくくなります。60fps以上（できれば120/240fpsのスロー撮影）を推奨します。最大底屈は離地0.5秒前〜接地の最小値（底屈は−）で、後足部は踵→推定MTPの線を足部とした角度（静止立位で今の角度に合わせて補正）です。</p>
+    <p class="hint">MTP伸展角は、踵とつま先が床に着いた状態から踵が上がった高さをもとに、推定MTPを支点に回った角度として求めた推定値です（離地0.5秒前〜接地の最大値。そのときの踵の高さも表示）。趾が浮いたり曲がったりすると成り立たず、靴を履いていると捉えにくくなります。60fps以上（できれば120/240fpsのスロー撮影）を推奨します。最大底屈は離地0.5秒前〜接地の最小値（底屈は−）で、後足部は踵→推定MTPの線を足部とした角度（静止立位で今の角度に合わせて補正）です。</p>
     ${c.summary ? `<h2>平均（${c.steps.length}回）</h2><div class="tblwrap"><table class="cyc"><tr><th>項目</th><th>平均</th><th>SD</th><th>最小</th><th>最大</th></tr>
       ${c.summary.filter((s) => sumKeys.includes(s.key)).map((s) => `<tr><td style="text-align:left">${s.item}（${s.unit}）</td><td>${f2(s.mean)}</td><td>${f2(s.sd)}</td><td>${f2(s.min)}</td><td>${f2(s.max)}</td></tr>`).join("")}</table></div>
       <h2>左右差（ステップ中の角度、平均）</h2><div class="tblwrap"><table class="cyc"><tr><th>項目</th><th>右</th><th>左</th><th>右−左</th></tr>
